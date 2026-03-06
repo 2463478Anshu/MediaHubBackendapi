@@ -274,5 +274,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
                 Location = user.Location
             });
         }
+
+
     }
 }

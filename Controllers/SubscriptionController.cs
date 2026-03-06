@@ -58,7 +58,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         }
 
         // -------- Get the user's current active subscription --------
-        [Authorize]
+        [AllowAnonymous]
         [HttpGet("me/current")]
         public async Task<IActionResult> GetMyCurrent(CancellationToken ct)
         {
@@ -68,22 +68,26 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
             var current = await _subscriptionRepository.GetActiveByUserIdAsync(userId.Value, ct);
             if (current is null) return Ok(null);
 
-            return Ok(new SubscriptionDto
+            var now = DateTime.UtcNow; // <-- add this
+            var isActive = current.Status == SubscriptionStatus.Active && current.EndDate >= now;
+
+            return Ok(new
             {
-                SubscriptionId = current.SubscriptionId,
-                Plan = current.Plan.ToString(),
-                Status = current.Status.ToString(),
-                StartDate = current.StartDate,
-                EndDate = current.EndDate,
-                Amount = current.Amount,
-                Currency = current.Currency,
-                PaymentReference = current.PaymentReference,
-                AutoRenew = current.AutoRenew // ✅ include it
+                subscriptionId = current.SubscriptionId,
+                plan = current.Plan.ToString(),
+                status = current.Status.ToString(),
+                startDate = current.StartDate,
+                endDate = current.EndDate,
+                amount = current.Amount,
+                currency = current.Currency,
+                paymentReference = current.PaymentReference,
+                autoRenew = current.AutoRenew,
+                active = isActive // <-- added boolean for Fix B
             });
         }
 
         // -------- Get the user's subscription history --------
-        [Authorize]
+        [AllowAnonymous]
         [HttpGet("me/history")]
         public async Task<IActionResult> GetMyHistory(CancellationToken ct)
         {
@@ -109,7 +113,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         }
 
         // -------- Quote --------
-        [Authorize]
+        [AllowAnonymous]
         [HttpPost("quote")]
         public async Task<IActionResult> Quote([FromBody] QuoteSubscriptionRequestDto req, CancellationToken ct)
         {
@@ -146,7 +150,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         }
 
         // -------- Confirm --------
-        [Authorize]
+        [AllowAnonymous]
         [HttpPost("confirm")]
         public async Task<IActionResult> Confirm([FromBody] CreateSubscriptionRequestDto req, CancellationToken ct)
         {

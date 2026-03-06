@@ -148,20 +148,24 @@ namespace DigContMngtAndSubsPtfrmApi.Services
 
         public async Task<bool> DeleteCommentAsync(Guid commentId, Guid userId, string role)
         {
-            EnsureNotAdmin(role);
+            // Admins are allowed to moderate (delete) any comment.
+            // Non-admins can delete only their own comments.
+            var isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase);
 
             await using var tx = await _db.Database.BeginTransactionAsync();
 
             var comment = await _repo.GetCommentAsync(commentId);
-            if (comment == null || comment.IsDeleted) return false;
+            if (comment == null || comment.IsDeleted)
+                return false;
 
-            if (comment.UserId != userId)
+            if (!isAdmin && comment.UserId != userId)
                 throw new UnauthorizedAccessException("Only the author can delete the comment.");
 
             comment.IsDeleted = true;
 
             var counter = await _repo.GetOrCreateCounterAsync(comment.ContentType, comment.ContentId);
-            if (counter.CommentsCount > 0) counter.CommentsCount -= 1;
+            if (counter.CommentsCount > 0)
+                counter.CommentsCount -= 1;
             counter.UpdatedAt = DateTime.UtcNow;
 
             await _repo.SaveChangesAsync();

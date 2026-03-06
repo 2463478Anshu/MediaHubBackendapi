@@ -26,6 +26,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         public IActionResult GetAll()
         {
             var videos = _context.Videos
+                .AsNoTracking()
                 .OrderByDescending(v => v.CreatedAt)
                 .ToList();
             return Ok(videos);
