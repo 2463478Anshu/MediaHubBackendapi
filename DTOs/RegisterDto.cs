@@ -1,20 +1,26 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿// DTOs/RegisterDto.cs
+using System.ComponentModel.DataAnnotations;
 
 namespace DigContMngtAndSubsPtfrmApi.DTOs
 {
     public class RegisterDto
     {
-        [Required]
+        [Required, MaxLength(20)]
         public required string UserName { get; set; }
-        [Required]
+
+        [Required, MaxLength(100)]
         public required string FullName { get; set; }
-        [Required]
+
+        [Required, EmailAddress, MaxLength(256)]
         public required string Email { get; set; }
-        [Required]
+
+        [Required, MinLength(6), MaxLength(100)]
         public required string Password { get; set; }
-        [Required]
+
+        [Required] // We'll enforce allowed values via FluentValidation
         public required string Role { get; set; }
-        [Required]
+
+        [Required, MaxLength(100)]
         public required string City { get; set; }
     }
 }

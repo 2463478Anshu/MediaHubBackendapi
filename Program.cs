@@ -1,10 +1,12 @@
 ﻿using DigContMngtAndSubsPtfrmApi;
-using DigContMngtAndSubsPtfrmApi.Models;
 using DigContMngtAndSubsPtfrmApi.Repositories;
 using DigContMngtAndSubsPtfrmApi.Repositories.Interfaces;
 using DigContMngtAndSubsPtfrmApi.Services;
 using DigContMngtAndSubsPtfrmApi.Services.Interfaces;
+using FluentValidation.AspNetCore;               // ✅ add
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -13,10 +15,37 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Services
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
+// ✅ Controllers + FluentValidation + standardized 400 body
+builder.Services
+    .AddControllers()
+    .AddFluentValidation(cfg =>
+    {
+        // This will auto-discover validators in the assembly
+        cfg.RegisterValidatorsFromAssemblyContaining<DigContMngtAndSubsPtfrmApi.Validators.RegisterDtoValidator>();
+    })
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(k => k.Value?.Errors.Count > 0)
+                .Select(k => new
+                {
+                    field = k.Key,
+                    messages = k.Value!.Errors.Select(e => e.ErrorMessage)
+                });
 
+            return new BadRequestObjectResult(new
+            {
+                title = "Validation failed",
+                status = StatusCodes.Status400BadRequest,
+                type = "https://httpstatuses.com/400",
+                errors
+            });
+        };
+    });
+
+builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddMemoryCache();
 
 // Database
@@ -27,22 +56,21 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<IAuthRepository, AuthRepository>();
 builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddScoped<ISubscriptionRepository, SubscriptionRepository>();
-
 builder.Services.AddScoped<IEngagementRepository, EngagementRepository>();
 builder.Services.AddScoped<IEngagementService, EngagementService>();
-
 builder.Services.AddScoped<IAdminEngagementService, AdminEngagementService>();
-
 builder.Services.AddScoped<ICreatorFollowRepository, CreatorFollowRepository>();
 builder.Services.AddScoped<ICreatorFollowService, CreatorFollowService>();
-
 builder.Services.AddScoped<IAdminMediaLibraryService, AdminMediaLibraryService>();
+
+builder.Services.AddScoped<ISubscriptionService, SubscriptionService>();
+// ✅ AuthService (we added earlier)
+builder.Services.AddScoped<IAuthService, AuthService>();
 
 // JWT
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
-        // Use raw claim names from your token
         options.MapInboundClaims = false;
 
         options.TokenValidationParameters = new TokenValidationParameters
@@ -57,13 +85,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKey = new SymmetricSecurityKey(
                 Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!)),
 
-            // Critical: map to your token's claim names
-            NameClaimType = "sub",   // you emit sub as GUID
-            RoleClaimType = "role"   // you emit "role": "admin"
+            NameClaimType = "sub",
+            RoleClaimType = "role"
         };
     });
 
-// Authorization (add a tolerant Admin policy)
+// Authorization (IsAdmin policy)
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("IsAdmin", policy =>
@@ -73,7 +100,7 @@ builder.Services.AddAuthorization(options =>
                 && string.Equals(c.Value, "Admin", StringComparison.OrdinalIgnoreCase))));
 });
 
-// CORS (no credentials needed; we return JWT in body)
+// CORS
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowReactApp", policy =>
@@ -81,7 +108,6 @@ builder.Services.AddCors(options =>
         policy.WithOrigins("http://localhost:5173")
               .AllowAnyHeader()
               .AllowAnyMethod();
-        // Note: No AllowCredentials() since frontend does not send credentials
     });
 });
 
@@ -118,6 +144,36 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+// ✅ Global exception handler → ProblemDetails
+app.UseExceptionHandler("/error");
+
+// Correlation ID (optional)
+app.Use(async (ctx, next) =>
+{
+    if (!ctx.Request.Headers.TryGetValue("X-Correlation-ID", out var id))
+        id = Guid.NewGuid().ToString();
+
+    ctx.Response.Headers["X-Correlation-ID"] = id!;
+    await next();
+});
+
+app.Map("/error", (HttpContext http, IWebHostEnvironment env) =>
+{
+    var feature = http.Features.Get<IExceptionHandlerFeature>();
+    var ex = feature?.Error;
+
+    var problem = new ProblemDetails
+    {
+        Title = "An unexpected error occurred",
+        Status = StatusCodes.Status500InternalServerError,
+        Detail = env.IsDevelopment() ? ex?.ToString() : null,
+        Instance = http.Request.Path,
+        Type = "https://httpstatuses.com/500"
+    };
+
+    return Results.Problem(problem.Detail, problem.Instance, problem.Status, problem.Title, problem.Type);
+});
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -128,7 +184,6 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-// Avoid dev redirection issues; only force HTTPS outside dev
 if (!app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();

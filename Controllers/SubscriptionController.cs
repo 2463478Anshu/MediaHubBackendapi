@@ -1,7 +1,9 @@
-﻿using System.Security.Claims;
+﻿// Controllers/SubscriptionController.cs
+using System.Diagnostics;
+using System.Security.Claims;
 using DigContMngtAndSubsPtfrmApi.DTOs;
 using DigContMngtAndSubsPtfrmApi.Models;
-using DigContMngtAndSubsPtfrmApi.Repositories.Interfaces;
+using DigContMngtAndSubsPtfrmApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,208 +13,239 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
     [Route("api/[controller]")]
     public class SubscriptionController : ControllerBase
     {
-        private readonly ISubscriptionRepository _subscriptionRepository;
-        private readonly IAuthRepository _authRepository;
+        private readonly ISubscriptionService _service;
+        private readonly ILogger<SubscriptionController> _logger;
+        private readonly IWebHostEnvironment _env;
 
-        private static readonly Dictionary<PlanType, (decimal Price, string BillingLabel, int Days, string Description)> PlanConfig =
-            new()
-            {
-                { PlanType.Individual, (149.00m, "Prepaid or monthly", 30, "Perfect for one account. Watch and listen without ads, online or offline.") },
-                { PlanType.Monthly,    (219.00m, "Monthly",           30, "Monthly verification required. Free trial for eligible new members only.") },
-                { PlanType.Yearly,     (899.00m, "Yearly",           365, "Annual verification required. Free trial for eligible new members only.") }
-            };
-
-        public SubscriptionController(
-            ISubscriptionRepository subscriptionRepository,
-            IAuthRepository authRepository)
+        public SubscriptionController(ISubscriptionService service, ILogger<SubscriptionController> logger, IWebHostEnvironment env)
         {
-            _subscriptionRepository = subscriptionRepository;
-            _authRepository = authRepository;
+            _service = service;
+            _logger = logger;
+            _env = env;
         }
 
-        private Guid? GetCurrentUserId()
+        private bool TryResolveUserId(out Guid userId)
         {
-            var id =
-                User.FindFirstValue(ClaimTypes.NameIdentifier) ??
-                User.FindFirstValue("sub") ??
-                User.FindFirstValue("userId");
-
-            return Guid.TryParse(id, out var guid) ? guid : null;
+            var uidRaw =
+                User.FindFirst(ClaimTypes.NameIdentifier)?.Value ??
+                User.FindFirst("sub")?.Value ??
+                Request.Headers["X-User-Id"].FirstOrDefault();
+            return Guid.TryParse(uidRaw, out userId);
         }
 
-        [AllowAnonymous]
-        [HttpGet("plans")]
-        public IActionResult GetPlans()
-        {
-            var plans = PlanConfig.Select(kvp => new PlanDto
-            {
-                Title = kvp.Key.ToString(),
-                BillingLabel = kvp.Value.BillingLabel,
-                Description = kvp.Value.Description,
-                Price = kvp.Value.Price,
-                Currency = "INR",
-                DurationDays = kvp.Value.Days
-            });
-
-            return Ok(plans);
-        }
-
-        // -------- Get the user's current active subscription --------
-        [AllowAnonymous]
+        // GET /api/subscription/me/current
         [HttpGet("me/current")]
+        [Authorize]
         public async Task<IActionResult> GetMyCurrent(CancellationToken ct)
         {
-            var userId = GetCurrentUserId();
-            if (userId is null) return Unauthorized("Invalid token (no user id).");
-
-            var current = await _subscriptionRepository.GetActiveByUserIdAsync(userId.Value, ct);
-            if (current is null) return Ok(null);
-
-            var now = DateTime.UtcNow; // <-- add this
-            var isActive = current.Status == SubscriptionStatus.Active && current.EndDate >= now;
-
-            return Ok(new
+            var sw = Stopwatch.StartNew();
+            try
             {
-                subscriptionId = current.SubscriptionId,
-                plan = current.Plan.ToString(),
-                status = current.Status.ToString(),
-                startDate = current.StartDate,
-                endDate = current.EndDate,
-                amount = current.Amount,
-                currency = current.Currency,
-                paymentReference = current.PaymentReference,
-                autoRenew = current.AutoRenew,
-                active = isActive // <-- added boolean for Fix B
-            });
+                if (!TryResolveUserId(out var userId))
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Missing user id",
+                        Detail = "Missing or invalid user id (claim or X-User-Id header).",
+                        Status = StatusCodes.Status400BadRequest,
+                        Type = "https://httpstatuses.com/400"
+                    });
+                }
+
+                var current = await _service.GetCurrentAsync(userId, ct);
+                Response.Headers["X-Correlation-ID"] = HttpContext.TraceIdentifier;
+                sw.Stop();
+
+                if (current is null)
+                {
+                    _logger.LogInformation("No active subscription user={UserId} durMs={Dur}", userId, sw.ElapsedMilliseconds);
+                    return NoContent();
+                }
+
+                var dto = new SubscriptionDto
+                {
+                    SubscriptionId = current.SubscriptionId,
+                    Plan = current.Plan.ToString(),
+                    Status = current.Status.ToString(),
+                    StartDate = current.StartDate,
+                    EndDate = current.EndDate,
+                    Amount = current.Amount,
+                    Currency = current.Currency,
+                    PaymentReference = current.PaymentReference,
+                    AutoRenew = current.AutoRenew
+                };
+
+                _logger.LogInformation("Current subscription returned user={UserId} sub={SubId} durMs={Dur}",
+                    userId, current.SubscriptionId, sw.ElapsedMilliseconds);
+
+                return Ok(dto);
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogWarning("GetMyCurrent canceled");
+                return Problem(detail: "Request was canceled.", statusCode: StatusCodes.Status499ClientClosedRequest,
+                    title: "Client closed request", type: "https://httpstatuses.com/499");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "GetMyCurrent failed");
+                return Problem(detail: _env.IsDevelopment() ? ex.ToString() : null,
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Failed to fetch current subscription",
+                    type: "https://httpstatuses.com/500");
+            }
         }
 
-        // -------- Get the user's subscription history --------
-        [AllowAnonymous]
-        [HttpGet("me/history")]
-        public async Task<IActionResult> GetMyHistory(CancellationToken ct)
-        {
-            var userId = GetCurrentUserId();
-            if (userId is null) return Unauthorized("Invalid token (no user id).");
-
-            var list = await _subscriptionRepository.GetByUserIdAsync(userId.Value, ct);
-
-            var dto = list.Select(s => new SubscriptionDto
-            {
-                SubscriptionId = s.SubscriptionId,
-                Plan = s.Plan.ToString(),
-                Status = s.Status.ToString(),
-                StartDate = s.StartDate,
-                EndDate = s.EndDate,
-                Amount = s.Amount,
-                Currency = s.Currency,
-                PaymentReference = s.PaymentReference,
-                AutoRenew = s.AutoRenew // ✅ include it
-            });
-
-            return Ok(dto);
-        }
-
-        // -------- Quote --------
-        [AllowAnonymous]
+        // POST /api/subscription/quote
         [HttpPost("quote")]
+        [Authorize]
         public async Task<IActionResult> Quote([FromBody] QuoteSubscriptionRequestDto req, CancellationToken ct)
         {
-            if (!ModelState.IsValid) return BadRequest(ModelState);
-
-            var userId = GetCurrentUserId();
-            if (userId is null) return Unauthorized("Invalid token (no user id).");
-
-            var existingActive = await _subscriptionRepository.GetActiveByUserIdAsync(userId.Value, ct);
-            if (existingActive != null)
+            var sw = Stopwatch.StartNew();
+            try
             {
-                return BadRequest(new
+                if (!TryResolveUserId(out var userId))
                 {
-                    message = $"You already have an active {existingActive.Plan} plan until {existingActive.EndDate:yyyy-MM-dd}."
-                });
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Missing user id",
+                        Detail = "Missing or invalid user id (claim or X-User-Id header).",
+                        Status = StatusCodes.Status400BadRequest,
+                        Type = "https://httpstatuses.com/400"
+                    });
+                }
+
+                var result = await _service.QuoteAsync(userId, req.Plan, ct);
+                Response.Headers["X-Correlation-ID"] = HttpContext.TraceIdentifier;
+                sw.Stop();
+
+                return result.Status switch
+                {
+                    QuoteStatus.Success => Ok(new
+                    {
+                        plan = result.Data!.Plan,
+                        startDate = result.Data!.StartDate,
+                        endDate = result.Data!.EndDate,
+                        amount = result.Data!.Amount,
+                        currency = result.Data!.Currency
+                    }),
+                    QuoteStatus.AlreadyActive => Conflict(new ProblemDetails
+                    {
+                        Title = "Already subscribed",
+                        Detail = "You already have an active subscription.",
+                        Status = StatusCodes.Status409Conflict,
+                        Type = "https://httpstatuses.com/409"
+                    }),
+                    _ => UnprocessableEntity(new ProblemDetails
+                    {
+                        Title = "Unknown plan",
+                        Detail = "The selected plan is not available.",
+                        Status = StatusCodes.Status422UnprocessableEntity,
+                        Type = "https://httpstatuses.com/422"
+                    })
+                };
             }
-
-            if (!PlanConfig.TryGetValue(req.Plan, out var config))
-                return BadRequest("Unknown plan.");
-
-            var nowUtc = DateTime.UtcNow;
-            var end = nowUtc.AddDays(config.Days);
-
-            var quote = new SubscriptionQuoteDto
+            catch (OperationCanceledException)
             {
-                Plan = req.Plan.ToString(),
-                StartDate = nowUtc,
-                EndDate = end,
-                Amount = config.Price,
-                Currency = "INR"
-            };
-
-            return Ok(quote);
+                _logger.LogWarning("Quote canceled");
+                return Problem(detail: "Request was canceled.", statusCode: StatusCodes.Status499ClientClosedRequest,
+                    title: "Client closed request", type: "https://httpstatuses.com/499");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Quote failed");
+                return Problem(detail: _env.IsDevelopment() ? ex.ToString() : null,
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Failed to generate quote",
+                    type: "https://httpstatuses.com/500");
+            }
         }
 
-        // -------- Confirm --------
-        [AllowAnonymous]
+        // POST /api/subscription/confirm
+        // Uses ConfirmSubscriptionRequestDto so FluentValidation can validate like other modules.
         [HttpPost("confirm")]
-        public async Task<IActionResult> Confirm([FromBody] CreateSubscriptionRequestDto req, CancellationToken ct)
+        [Authorize]
+        public async Task<IActionResult> Confirm([FromBody] ConfirmSubscriptionRequestDto req, CancellationToken ct)
         {
-            if (!ModelState.IsValid) return BadRequest(ModelState);
-
-            var userId = GetCurrentUserId();
-            if (userId is null) return Unauthorized("Invalid token (no user id).");
-
-            var existingActive = await _subscriptionRepository.GetActiveByUserIdAsync(userId.Value, ct);
-            if (existingActive != null)
+            var sw = Stopwatch.StartNew();
+            try
             {
-                return BadRequest(new
+                if (!TryResolveUserId(out var userId))
                 {
-                    message = $"You already have an active {existingActive.Plan} plan until {existingActive.EndDate:yyyy-MM-dd}."
-                });
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Missing user id",
+                        Detail = "Missing or invalid user id (claim or X-User-Id header).",
+                        Status = StatusCodes.Status400BadRequest,
+                        Type = "https://httpstatuses.com/400"
+                    });
+                }
+
+                var result = await _service.ConfirmAsync(userId, req.Plan, req.PaymentReference, req.AutoRenew, ct);
+                Response.Headers["X-Correlation-ID"] = HttpContext.TraceIdentifier;
+                sw.Stop();
+
+                return result.Status switch
+                {
+                    ConfirmStatus.Success => CreatedAtAction(nameof(GetMyCurrent), null, new
+                    {
+                        subscriptionId = result.Created!.SubscriptionId,
+                        plan = result.Created.Plan.ToString(),
+                        status = result.Created.Status.ToString(),
+                        startDate = result.Created.StartDate,
+                        endDate = result.Created.EndDate,
+                        amount = result.Created.Amount,
+                        currency = result.Created.Currency,
+                        autoRenew = result.Created.AutoRenew
+                    }),
+
+                    ConfirmStatus.AlreadyActive => Conflict(new ProblemDetails
+                    {
+                        Title = "Already subscribed",
+                        Detail = "You already have an active subscription.",
+                        Status = StatusCodes.Status409Conflict,
+                        Type = "https://httpstatuses.com/409"
+                    }),
+
+                    ConfirmStatus.UnknownPlan => UnprocessableEntity(new ProblemDetails
+                    {
+                        Title = "Unknown plan",
+                        Detail = "The selected plan is not available.",
+                        Status = StatusCodes.Status422UnprocessableEntity,
+                        Type = "https://httpstatuses.com/422"
+                    }),
+
+                    ConfirmStatus.PaymentRejected => UnprocessableEntity(new ProblemDetails
+                    {
+                        Title = "Payment rejected",
+                        Detail = "The payment could not be verified.",
+                        Status = StatusCodes.Status422UnprocessableEntity,
+                        Type = "https://httpstatuses.com/422"
+                    }),
+
+                    _ => StatusCode(StatusCodes.Status500InternalServerError, new ProblemDetails
+                    {
+                        Title = "Subscription failed",
+                        Detail = "Unexpected error while creating subscription.",
+                        Status = StatusCodes.Status500InternalServerError,
+                        Type = "https://httpstatuses.com/500"
+                    })
+                };
             }
-
-            if (!PlanConfig.TryGetValue(req.Plan, out var config))
-                return BadRequest("Unknown plan.");
-
-            var start = DateTime.UtcNow;
-            var end = start.AddDays(config.Days);
-
-            var entity = new Subscription
+            catch (OperationCanceledException)
             {
-                SubscriptionId = Guid.NewGuid(),
-                UserId = userId.Value,
-                Plan = req.Plan,
-                Status = SubscriptionStatus.Active,
-                StartDate = start,
-                EndDate = end,
-                Amount = config.Price,
-                Currency = "INR",
-                PaymentReference = req.PaymentReference,
-                AutoRenew = req.AutoRenew, // ✅ persist user's choice
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await _subscriptionRepository.AddAsync(entity, ct);
-
-            var user = await _authRepository.GetByIdAsync(userId.Value);
-            if (user is not null)
-            {
-                user.CurrentSubscriptionId = entity.SubscriptionId;
-                user.UpdatedAt = DateTime.UtcNow;
-                await _authRepository.UpdateAsync(user);
+                _logger.LogWarning("Confirm canceled");
+                return Problem(detail: "Request was canceled.", statusCode: StatusCodes.Status499ClientClosedRequest,
+                    title: "Client closed request", type: "https://httpstatuses.com/499");
             }
-
-            var dto = new SubscriptionDto
+            catch (Exception ex)
             {
-                SubscriptionId = entity.SubscriptionId,
-                Plan = entity.Plan.ToString(),
-                Status = entity.Status.ToString(),
-                StartDate = entity.StartDate,
-                EndDate = entity.EndDate,
-                Amount = entity.Amount,
-                Currency = entity.Currency,
-                PaymentReference = entity.PaymentReference,
-                AutoRenew = entity.AutoRenew // ✅ include it in response
-            };
-
-            return Ok(dto);
+                _logger.LogError(ex, "Confirm failed");
+                return Problem(detail: _env.IsDevelopment() ? ex.ToString() : null,
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Failed to create subscription",
+                    type: "https://httpstatuses.com/500");
+            }
         }
     }
 }

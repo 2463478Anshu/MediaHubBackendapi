@@ -1,14 +1,15 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿// DTOs/ArticleDto.cs
+using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Http;
 
 namespace DigContMngtAndSubsPtfrmApi.DTOs
 {
     public class ArticleDto
     {
-        [Required]
+        [Required, MaxLength(150)]
         public string Title { get; set; } = default!;
 
-        [Required]
+        [Required, MaxLength(50)]
         public string Category { get; set; } = default!;
 
         [Required]
@@ -21,7 +22,9 @@ namespace DigContMngtAndSubsPtfrmApi.DTOs
 
         /// <summary>
         /// Optional text content. If omitted, File must be supplied.
+        /// Recommended max ~20k chars.
         /// </summary>
+        [MaxLength(20000)]
         public string? Content { get; set; }
     }
 }

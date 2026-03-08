@@ -1,11 +1,11 @@
 ﻿using System.Security.Claims;
-using System.Text.RegularExpressions; // ✅ for password validation
 using DigContMngtAndSubsPtfrmApi.DTOs;
 using DigContMngtAndSubsPtfrmApi.Models;
 using DigContMngtAndSubsPtfrmApi.Repositories.Interfaces;
 using DigContMngtAndSubsPtfrmApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 namespace DigContMngtAndSubsPtfrmApi.Controllers
 {
@@ -17,70 +17,120 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         private readonly IAuthRepository _authRepository;
         private readonly IJwtService _jwtService;
 
-        public AuthController(IAuthRepository authRepository, IJwtService jwtService)
+        // ✅ New: orchestration service + logging
+        private readonly IAuthService _authService;
+        private readonly ILogger<AuthController> _logger;
+
+        public AuthController(
+            IAuthRepository authRepository,
+            IJwtService jwtService,
+            IAuthService authService,                 // ✅ injected
+            ILogger<AuthController> logger)           // ✅ injected
         {
             _authRepository = authRepository;
             _jwtService = jwtService;
+            _authService = authService;
+            _logger = logger;
         }
 
         // ---------------- Auth (Register/Login) ----------------
 
-        [AllowAnonymous] // ✅ public
+        [AllowAnonymous]
         [HttpPost("register")]
-        public async Task<IActionResult> Register([FromBody] RegisterDto registerDto)
+        public async Task<IActionResult> Register([FromBody] RegisterDto registerDto, CancellationToken ct)
         {
             if (!ModelState.IsValid)
-                return BadRequest(ModelState);
+                return ValidationProblem(ModelState);
 
-            // ✅ Normalize email to avoid duplicates with case differences
-            var normalizedEmail = registerDto.Email?.Trim().ToLowerInvariant();
+            var result = await _authService.RegisterAsync(registerDto, ct);
 
-            var existingUser = await _authRepository.GetByEmailAsync(normalizedEmail);
-            if (existingUser != null)
-                return BadRequest("User already exists");
-
-            var user = new User
+            switch (result.Status)
             {
-                Email = normalizedEmail,
-                PasswordHash = _jwtService.HashPassword(registerDto.Password),
-                Role = registerDto.Role,
-                UserName = registerDto.UserName,
-                FullName = registerDto.FullName,
+                case RegisterStatus.Success:
+                    var createdUser = await _authRepository.GetByIdAsync(result.UserId!.Value);
+                    var userDto = new UserDto
+                    {
+                        UserId = createdUser!.UserId,
+                        Email = createdUser.Email,
+                        Role = createdUser.Role,
+                        FullName = createdUser.FullName,
+                        Location = createdUser.Location
+                    };
+                    var token = _jwtService.GenerateToken(createdUser);
+                    _logger.LogInformation("Register success for {Email}", createdUser.Email);
+                    return Ok(new AuthResponseDto { Token = token, User = userDto });
 
-                // ✅ Normalize security answer for consistent matching
-                City = registerDto.City?.Trim().ToLowerInvariant(),
+                case RegisterStatus.EmailAlreadyExists:
+                    return Conflict(new ProblemDetails
+                    {
+                        Title = "Email already registered",
+                        Detail = "An account with this email already exists.",
+                        Status = StatusCodes.Status409Conflict,
+                        Type = "https://httpstatuses.com/409"
+                    });
 
-                // No Location during signup (keep null/empty)
-                Location = null,
+                case RegisterStatus.InvalidRole:
+                    return UnprocessableEntity(new ProblemDetails
+                    {
+                        Title = "Invalid role",
+                        Detail = "Role must be 'User' or 'Admin'.",
+                        Status = StatusCodes.Status422UnprocessableEntity,
+                        Type = "https://httpstatuses.com/422"
+                    });
 
-                IsActive = true,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await _authRepository.AddAsync(user);
-
-            var userDto = new UserDto { UserId = user.UserId, Email = user.Email, Role = user.Role };
-            var token = _jwtService.GenerateToken(user);
-            return Ok(new AuthResponseDto { Token = token, User = userDto });
+                default:
+                    return StatusCode(StatusCodes.Status500InternalServerError);
+            }
         }
 
-        [AllowAnonymous] // ✅ public
+        [AllowAnonymous]
         [HttpPost("login")]
-        public async Task<IActionResult> Login([FromBody] LoginDto loginDto)
+        public async Task<IActionResult> Login([FromBody] LoginDto loginDto, CancellationToken ct)
         {
             if (!ModelState.IsValid)
-                return BadRequest(ModelState);
+                return ValidationProblem(ModelState);
 
-            var normalizedEmail = loginDto.Email?.Trim().ToLowerInvariant();
+            var result = await _authService.LoginAsync(loginDto, ct);
 
-            var user = await _authRepository.GetByEmailAsync(normalizedEmail);
-            if (user == null || !_jwtService.VerifyPassword(loginDto.Password, user.PasswordHash))
-                return Unauthorized("Invalid credentials");
+            switch (result.Status)
+            {
+                case AuthStatus.Success:
+                    // Fetch the user to build the same UserDto shape (or extend AuthResult to include Email/Role to avoid extra DB call)
+                    var user = await _authRepository.GetByIdAsync(result.UserId!.Value);
+                    var userDto = new UserDto
+                    {
+                        UserId = user!.UserId,
+                        Email = user.Email,
+                        Role = user.Role,
+                        FullName = user.FullName,
+                        Location = user.Location
+                    };
+                    _logger.LogInformation("Login: returning token for {Email}", user.Email);
+                    return Ok(new AuthResponseDto { Token = result.Token!, User = userDto });
 
-            var userDto = new UserDto { UserId = user.UserId, Email = user.Email, Role = user.Role };
-            var token = _jwtService.GenerateToken(user);
+                case AuthStatus.UserNotFound:
+                    // ⚠️ Differentiating this from invalid password enables user enumeration.
+                    // If you want to avoid that, return Unauthorized with a generic message instead.
+                    return NotFound(new ProblemDetails
+                    {
+                        Title = "Not registered",
+                        Detail = "No account found for this email.",
+                        Status = StatusCodes.Status404NotFound,
+                        Type = "https://httpstatuses.com/404"
+                    });
 
-            return Ok(new AuthResponseDto { Token = token, User = userDto });
+                case AuthStatus.InvalidPassword:
+                    return Unauthorized(new ProblemDetails
+                    {
+                        Title = "Not authorized",
+                        Detail = "Invalid credentials.",
+                        Status = StatusCodes.Status401Unauthorized,
+                        Type = "https://httpstatuses.com/401"
+                    });
+
+                default:
+                    return StatusCode(StatusCodes.Status500InternalServerError);
+            }
         }
 
         // ---------------- NEW: Logout ----------------
@@ -113,7 +163,12 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         public async Task<IActionResult> GetAll()
         {
             var users = await _authRepository.GetAllAsync();
-            var userDtos = users.Select(u => new UserDto { UserId = u.UserId, Email = u.Email, Role = u.Role });
+            var userDtos = users.Select(u => new UserDto
+            {
+                UserId = u.UserId,
+                Email = u.Email,
+                Role = u.Role
+            });
             return Ok(userDtos);
         }
 
@@ -125,7 +180,12 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
             if (user == null)
                 return NotFound();
 
-            var userDto = new UserDto { UserId = user.UserId, Email = user.Email, Role = user.Role };
+            var userDto = new UserDto
+            {
+                UserId = user.UserId,
+                Email = user.Email,
+                Role = user.Role
+            };
             return Ok(userDto);
         }
 
@@ -166,11 +226,11 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         [AllowAnonymous]
         [HttpPost("forgot-password")]
         public async Task<IActionResult> ForgotPassword(
-     [FromBody] ResetPasswordWithSecurityDto dto,
-     CancellationToken ct = default)
+            [FromBody] ResetPasswordWithSecurityDto dto,
+            CancellationToken ct = default)
         {
             if (!ModelState.IsValid)
-                return BadRequest(ModelState);
+                return ValidationProblem(ModelState);
 
             // ✅ Server-side guardrails mirroring the frontend
             var newPwd = dto.NewPassword ?? string.Empty;
@@ -183,7 +243,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
             var normalizedCity = dto.City?.Trim().ToLowerInvariant();
 
             // 🚫 Do not rely on IsActive here (bypass repository filter)
-            var user = await _authRepository.GetByEmailAsync(normalizedEmail);
+            var user = await _authRepository.GetByEmailAsync(normalizedEmail!);
             if (user is null)
                 return BadRequest(new { message = "Reset failed. Invalid email or security answer." });
 
@@ -214,7 +274,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         }
 
         /// <summary>Get current user's profile.</summary>
-        // ⛔ Removed [AllowAnonymous] — this requires a token.
+        // ⛔ Requires a token.
         [HttpGet("me")]
         public async Task<IActionResult> GetMe()
         {
@@ -241,11 +301,11 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         }
 
         /// <summary>Update current user's profile: FullName, UserName, Location (NOT City).</summary>
-        // ⛔ Removed [AllowAnonymous] — this requires a token.
+        // ⛔ Requires a token.
         [HttpPut("me")]
         public async Task<IActionResult> UpdateMe([FromBody] EditProfileDto dto)
         {
-            if (!ModelState.IsValid) return BadRequest(ModelState);
+            if (!ModelState.IsValid) return ValidationProblem(ModelState);
 
             var userId = GetCurrentUserId();
             if (userId is null) return Unauthorized("Invalid token (no user id).");
@@ -274,7 +334,5 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
                 Location = user.Location
             });
         }
-
-
     }
 }

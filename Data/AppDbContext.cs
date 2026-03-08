@@ -56,7 +56,6 @@ namespace DigContMngtAndSubsPtfrmApi
                  .HasConversion(contentKindConverter)
                  .HasMaxLength(20);
 
-                // Prefer UTC on SQL Server
                 b.Property(x => x.CreatedAt).HasDefaultValueSql("GETUTCDATE()");
 
                 b.HasIndex(x => new { x.ContentType, x.ContentId, x.UserId }).IsUnique();
@@ -71,10 +70,7 @@ namespace DigContMngtAndSubsPtfrmApi
                 b.Property(x => x.CreatedAt).HasDefaultValueSql("GETUTCDATE()");
                 b.Property(x => x.Body).HasMaxLength(4000);
 
-                // Lookups by content & time
                 b.HasIndex(x => new { x.ContentType, x.ContentId, x.CreatedAt });
-
-                // Additional moderation query support
                 b.HasIndex(x => new { x.IsReviewed, x.CreatedAt });
             });
 
@@ -87,27 +83,20 @@ namespace DigContMngtAndSubsPtfrmApi
                 b.Property(x => x.UpdatedAt).HasDefaultValueSql("GETUTCDATE()");
 
                 b.HasIndex(x => new { x.ContentType, x.ContentId }).IsUnique();
-
-                // NOTE: Keeping SubscribersCount mapped so per-content subscriptions are available
             });
 
-            // CreatorFollow
             modelBuilder.Entity<CreatorFollow>(b =>
             {
                 b.Property(x => x.CreatedAt).HasDefaultValueSql("GETUTCDATE()");
                 b.HasIndex(x => new { x.CreatorUserId, x.FollowerUserId }).IsUnique();
             });
 
-            // CreatorEngagementCounter
             modelBuilder.Entity<CreatorEngagementCounter>(b =>
             {
                 b.Property(x => x.UpdatedAt).HasDefaultValueSql("GETUTCDATE()");
                 b.HasIndex(x => x.CreatorUserId).IsUnique();
             });
 
-            // -------------------------
-            // Content Engagement Events
-            // -------------------------
             modelBuilder.Entity<ContentEngagementEvent>(b =>
             {
                 var eventTypeConverter = new EnumToStringConverter<EngagementEventType>();
@@ -124,9 +113,6 @@ namespace DigContMngtAndSubsPtfrmApi
 
                 b.HasIndex(x => new { x.ContentType, x.ContentId, x.OccurredAt });
                 b.HasIndex(x => new { x.ActorUserId, x.OccurredAt });
-
-                // Optional: enable if you plan to enforce idempotency
-                // b.HasIndex(x => x.IdempotencyKey);
             });
         }
     }
