@@ -1,11 +1,14 @@
-﻿using System.Security.Claims;
-using DigContMngtAndSubsPtfrmApi.DTOs;
+﻿using DigContMngtAndSubsPtfrmApi.DTOs;
 using DigContMngtAndSubsPtfrmApi.Models;
+using DigContMngtAndSubsPtfrmApi.Repositories;
 using DigContMngtAndSubsPtfrmApi.Repositories.Interfaces;
+using DigContMngtAndSubsPtfrmApi.Services;
 using DigContMngtAndSubsPtfrmApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using System.Globalization;
+using System.Security.Claims;
 
 namespace DigContMngtAndSubsPtfrmApi.Controllers
 {
@@ -35,55 +38,61 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
 
         // ---------------- Auth (Register/Login) ----------------
 
-        [AllowAnonymous]
-        [HttpPost("register")]
-        public async Task<IActionResult> Register([FromBody] RegisterDto registerDto, CancellationToken ct)
+[AllowAnonymous]
+    [HttpPost("register")]
+    public async Task<IActionResult> Register([FromBody] RegisterDto registerDto, CancellationToken ct)
+    {
+        if (!ModelState.IsValid)
+            return ValidationProblem(ModelState);
+
+        // Normalize role to Title Case so persistence & downstream logic are consistent
+        // Accepts "admin", "ADMIN", etc. and converts to "Admin".
+        registerDto.Role = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(
+            registerDto.Role.Trim().ToLowerInvariant()
+        );
+
+        var result = await _authService.RegisterAsync(registerDto, ct);
+
+        switch (result.Status)
         {
-            if (!ModelState.IsValid)
-                return ValidationProblem(ModelState);
+            case RegisterStatus.Success:
+                var createdUser = await _authRepository.GetByIdAsync(result.UserId!.Value);
+                var userDto = new UserDto
+                {
+                    UserId = createdUser!.UserId,
+                    Email = createdUser.Email,
+                    Role = createdUser.Role,        // should now be "User" or "Admin"
+                    FullName = createdUser.FullName,
+                    Location = createdUser.Location
+                };
+                var token = _jwtService.GenerateToken(createdUser);
+                _logger.LogInformation("Register success for {Email}", createdUser.Email);
+                return Ok(new AuthResponseDto { Token = token, User = userDto });
 
-            var result = await _authService.RegisterAsync(registerDto, ct);
+            case RegisterStatus.EmailAlreadyExists:
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Email already registered",
+                    Detail = "An account with this email already exists.",
+                    Status = StatusCodes.Status409Conflict,
+                    Type = "https://httpstatuses.com/409"
+                });
 
-            switch (result.Status)
-            {
-                case RegisterStatus.Success:
-                    var createdUser = await _authRepository.GetByIdAsync(result.UserId!.Value);
-                    var userDto = new UserDto
-                    {
-                        UserId = createdUser!.UserId,
-                        Email = createdUser.Email,
-                        Role = createdUser.Role,
-                        FullName = createdUser.FullName,
-                        Location = createdUser.Location
-                    };
-                    var token = _jwtService.GenerateToken(createdUser);
-                    _logger.LogInformation("Register success for {Email}", createdUser.Email);
-                    return Ok(new AuthResponseDto { Token = token, User = userDto });
+            case RegisterStatus.InvalidRole:
+                return UnprocessableEntity(new ProblemDetails
+                {
+                    Title = "Invalid role",
+                    Detail = "Role must be 'User' or 'Admin'.",
+                    Status = StatusCodes.Status422UnprocessableEntity,
+                    Type = "https://httpstatuses.com/422"
+                });
 
-                case RegisterStatus.EmailAlreadyExists:
-                    return Conflict(new ProblemDetails
-                    {
-                        Title = "Email already registered",
-                        Detail = "An account with this email already exists.",
-                        Status = StatusCodes.Status409Conflict,
-                        Type = "https://httpstatuses.com/409"
-                    });
-
-                case RegisterStatus.InvalidRole:
-                    return UnprocessableEntity(new ProblemDetails
-                    {
-                        Title = "Invalid role",
-                        Detail = "Role must be 'User' or 'Admin'.",
-                        Status = StatusCodes.Status422UnprocessableEntity,
-                        Type = "https://httpstatuses.com/422"
-                    });
-
-                default:
-                    return StatusCode(StatusCodes.Status500InternalServerError);
-            }
+            default:
+                return StatusCode(StatusCodes.Status500InternalServerError);
         }
+    }
 
-        [AllowAnonymous]
+    [AllowAnonymous]
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginDto loginDto, CancellationToken ct)
         {

@@ -61,7 +61,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         //  - Text content (Form field name: "Content")
         // Both can be provided; at least one is required (validated by FluentValidation).
         [HttpPost]
-        [Authorize(Roles = "admin")]
+        [Authorize(Roles = "Admin")]
         [Consumes("multipart/form-data")]
         [RequestFormLimits(MultipartBodyLengthLimit = 210_000_000)] // ~210 MB to allow PDF (≤200 MB) + fields
         public async Task<IActionResult> Upload([FromForm] ArticleDto dto, CancellationToken ct)
@@ -187,7 +187,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
 
         // DELETE: api/v1/article/{id}
         [HttpDelete("{id:guid}")]
-        [Authorize(Roles = "admin")]
+        [Authorize(Roles = "Admin")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
         {
             var article = await _context.Articles.FindAsync(new object?[] { id }, ct);

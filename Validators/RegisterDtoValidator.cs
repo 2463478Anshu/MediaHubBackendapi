@@ -1,10 +1,16 @@
-﻿using DigContMngtAndSubsPtfrmApi.DTOs;
+﻿// Validators/RegisterDtoValidator.cs
+using System;
+using System.Linq;
+using DigContMngtAndSubsPtfrmApi.DTOs;
 using FluentValidation;
 
 namespace DigContMngtAndSubsPtfrmApi.Validators
 {
     public class RegisterDtoValidator : AbstractValidator<RegisterDto>
     {
+        // Allow only "User" and "Admin" (canonical casing).
+        private static readonly string[] AllowedRoles = new[] { "User", "Admin" };
+
         public RegisterDtoValidator()
         {
             // Username: letters, numbers, underscore; 3–20
@@ -33,10 +39,11 @@ namespace DigContMngtAndSubsPtfrmApi.Validators
                 .Matches(@"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,100}$")
                 .WithMessage("Password must be 6–100 chars and include at least 1 uppercase, 1 lowercase, 1 number, and 1 special character.");
 
-            // Role: User | Admin
+            // Role: case-insensitive validation; keep message in proper casing
             RuleFor(x => x.Role)
                 .NotEmpty().WithMessage("Role is required.")
-                .Must(r => r is "User" or "Admin")
+                .Must(r => !string.IsNullOrWhiteSpace(r) &&
+                           AllowedRoles.Contains(r.Trim(), StringComparer.OrdinalIgnoreCase))
                 .WithMessage("Role must be 'User' or 'Admin'.");
 
             // City: required; <=100 chars

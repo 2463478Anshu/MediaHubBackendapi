@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DigContMngtAndSubsPtfrmApi.DTOs;
 using DigContMngtAndSubsPtfrmApi.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NAudio.Wave;
@@ -37,6 +38,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
         ///  - CoverImage (png/jpg/jpeg/webp, ≤ 10 MB) — REQUIRED
         /// </summary>
         [HttpPost]
+        [Authorize(Roles ="Admin")]
         [Consumes("multipart/form-data")]
         // Allow up to ~250 MB total body (audio ≤200MB + cover ≤10MB + fields)
         [RequestFormLimits(MultipartBodyLengthLimit = 250_000_000)]
@@ -227,6 +229,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
 
         // DELETE /api/v1/podcast/{id} – Delete podcast
         [HttpDelete("{id:guid}")]
+        [Authorize(Roles = "Admin")]
         public async Task<IActionResult> DeletePodcast(Guid id, CancellationToken ct)
         {
             var podcast = await _context.Podcasts.FindAsync(new object?[] { id }, ct);

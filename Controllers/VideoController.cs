@@ -56,7 +56,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
 
         // POST: api/v1/video
         [HttpPost]
-        [Authorize(Roles = "admin")] // restrict to admins if required
+        [Authorize(Roles = "Admin")] // restrict to admins if required
         [Consumes("multipart/form-data")]
         [RequestSizeLimit(1_500_000_000)] // ~1.5 GB (aligns with validator)
         public async Task<IActionResult> Upload([FromForm] VideoDto dto, CancellationToken ct)
@@ -173,7 +173,7 @@ namespace DigContMngtAndSubsPtfrmApi.Controllers
 
         // DELETE: api/v1/video/{id}
         [HttpDelete("{id:guid}")]
-        [Authorize(Roles = "admin")]
+        [Authorize(Roles = "Admin")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
         {
             var video = await _context.Videos.FindAsync(new object?[] { id }, ct);
