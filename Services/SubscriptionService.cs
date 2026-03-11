@@ -81,6 +81,15 @@ namespace DigContMngtAndSubsPtfrmApi.Services
             _db.Subscriptions.Add(sub);
             await _db.SaveChangesAsync(ct);
 
+            // ✅ Attach subscription to user
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.UserId == userId, ct);
+            if (user != null)
+            {
+                user.CurrentSubscriptionId = sub.SubscriptionId;
+                user.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync(ct);
+            }
+
             _logger.LogInformation("Confirm OK user={UserId} sub={SubId} plan={Plan} amt={Amount} {Currency} autorenew={AutoRenew}",
                 userId, sub.SubscriptionId, sub.Plan, sub.Amount, sub.Currency, sub.AutoRenew);
 
